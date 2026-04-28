@@ -52,11 +52,13 @@ function App() {
   // Execute GET_USERS query on mount; Apollo returns loading, error, and data states
   const { data: getUsersData, error: getUsersError, loading: getUsersLoading } = useQuery(GET_USERS)
 
-  // Execute GET_USER_BY_ID query with a hardcoded id of '1'
-  // In a real app, the id would come from user interaction or route params
-  const { data: getUserByIdData, error: getUserByIdError, loading: getUserByIdLoading } = useQuery(GET_USER_BY_ID, {
-    variables: { id: '1' }
-  })
+// Execute GET_USER_BY_ID using the first user's real MongoDB _id.
+// We wait until getUsersData is available before running this query.
+// 'skip' prevents the query from firing when the id isn't ready yet.
+const { data: getUserByIdData, error: getUserByIdError, loading: getUserByIdLoading } = useQuery(GET_USER_BY_ID, {
+    variables: { id: getUsersData?.getUsers[0]?.id },  // use real ObjectId from DB
+    skip: !getUsersData?.getUsers[0]?.id               // skip if data not loaded yet
+})
 
   // createUser is the function that triggers the mutation when called
   const [createUser] = useMutation(CREATE_USER)

@@ -1,76 +1,127 @@
-import {ApolloServer} from '@apollo/server';
-import {startStandaloneServer} from '@apollo/server/standalone'
+// Load environment variables from .env into process.env BEFORE anything else
+import 'dotenv/config';
 
-// In-memory data store — acts as our "database" for this demo.
-// Data is reset every time the server restarts; use a real DB for persistence.
-const users = [
-    { id: "1", name: "John Doe" ,age: 30, isMarried: true },
-    { id: "2", name: "Jane Smith" ,age: 25, isMarried: false },
-    { id: "3", name: "Alice Johnson" ,age: 28, isMarried: false }
-]
+import { ApolloServer } from '@apollo/server';
+import { startStandaloneServer } from '@apollo/server/standalone';
+import mongoose from 'mongoose';
 
-// typeDefs defines the GraphQL schema — the shape of queries, mutations, and types.
+// Import the Mongoose model — this is your interface to the "users" collection
+import User from './models/User.js';
+
+// ---------------------------------------------------------------------------
+// SCHEMA (typeDefs)
+// ---------------------------------------------------------------------------
+// The GraphQL schema is almost identical to before, with one important change:
+// the `id` field now resolves from MongoDB's `_id` (Mongoose handles this
+// automatically via a virtual field — see the resolver note below).
 const typeDefs = `
-    type Query {
-        # Returns every user in the store
-        getUsers: [User]
-        # Returns a single user matching the given ID, or null if not found
-        getUserById(id: ID!): User
-    }
+  type Query {
+    # Returns every user document in the "users" collection
+    getUsers: [User]
 
-    type Mutation {
-        # Creates a new user and returns it
-        createUser(name: String!, age: Int!, isMarried: Boolean!): User  
-    }
+    # Returns a single user matching the given MongoDB ObjectId, or null
+    getUserById(id: ID!): User
+  }
 
-    # The User type mirrors the shape of objects in the users array
-    type User {
-        id: ID
-        name: String
-        age: Int
-        isMarried: Boolean
-    }
-`
+  type Mutation {
+    # Inserts a new user document and returns it
+    createUser(name: String!, age: Int!, isMarried: Boolean!): User
+  }
 
-// resolvers implement the logic for each field defined in typeDefs.
-// Each resolver receives (parent, args, context, info) — unused params are omitted.
+  type User {
+    # Mongoose exposes _id as a string via the virtual "id" field
+    id: ID
+    name: String
+    age: Int
+    isMarried: Boolean
+  }
+`;
+
+// ---------------------------------------------------------------------------
+// RESOLVERS
+// ---------------------------------------------------------------------------
+// All resolvers that touch MongoDB are now async functions because every
+// Mongoose operation (find, save, etc.) is asynchronous (returns a Promise).
 const resolvers = {
-    Query:{
-        // Return the full users array
-        getUsers: () => {
-            return users;
-        },
-        // Find and return a single user by ID; returns undefined if not found
-        getUserById: (parent, args) => {
-            const id = args.id
-            return users.find(user => user.id === id);;
-        }
+  Query: {
+    // -----------------------------------------------------------------------
+    // getUsers — fetch all users from MongoDB
+    // -----------------------------------------------------------------------
+    // User.find({}) is equivalent to SQL: SELECT * FROM users
+    // It returns a Promise that resolves to an array of Mongoose documents.
+    // We await it so Apollo gets the actual array, not the Promise object.
+    getUsers: async () => {
+      const users = await User.find({});
+      return users;
     },
-    Mutation:{
-        // Create a new user object, push it into the in-memory store, and return it.
-        // The id is derived from the current array length to ensure uniqueness.
-        createUser: (parent, args) => {
-            const { name, age, isMarried } = args;
-            const newUser = {
-                id: (users.length + 1).toString(),
-                name,
-                age,
-                isMarried
-            };
-            users.push(newUser);
-            return newUser;
-        }
-    }
+
+    // -----------------------------------------------------------------------
+    // getUserById — fetch a single user by their MongoDB _id
+    // -----------------------------------------------------------------------
+    // User.findById(id) is a shortcut for User.findOne({ _id: id }).
+    // It returns the matching document or null if no document has that _id.
+    // Apollo will pass null straight through to the client — no error thrown.
+    getUserById: async (parent, args) => {
+      const user = await User.findById(args.id);
+      return user; // null if not found
+    },
+  },
+
+  Mutation: {
+    // -----------------------------------------------------------------------
+    // createUser — insert a new user document into MongoDB
+    // -----------------------------------------------------------------------
+    // Step 1: new User(args) creates a Mongoose document in memory.
+    //         Mongoose validates the fields against the schema at this point.
+    // Step 2: user.save() writes the document to MongoDB and returns the
+    //         saved document (now with _id, createdAt, updatedAt populated).
+    createUser: async (parent, args) => {
+      const { name, age, isMarried } = args;
+
+      // Create a new Mongoose document — not yet saved to the database
+      const user = new User({ name, age, isMarried });
+
+      // Persist the document; throws if validation fails or DB is unreachable
+      await user.save();
+
+      // Return the saved document so GraphQL can resolve its fields
+      return user;
+    },
+  },
+};
+
+// ---------------------------------------------------------------------------
+// DATABASE CONNECTION
+// ---------------------------------------------------------------------------
+// Connect to MongoDB before starting the HTTP server.
+// This ensures the server never starts in a state where it cannot reach the DB.
+// process.env.MONGODB_URI is read from your .env file via dotenv/config above.
+await mongoose.connect(process.env.MONGODB_URI);
+console.log('Connected to MongoDB');
+
+// ---------------------------------------------------------------------------
+// OPTIONAL — Seed initial data
+// ---------------------------------------------------------------------------
+// If the users collection is empty (first run), insert the three original
+// users so the app has data to display immediately.
+// Remove this block once you have real data in the database.
+const count = await User.countDocuments();
+if (count === 0) {
+  await User.insertMany([
+    { name: 'John Doe',      age: 30, isMarried: true  },
+    { name: 'Jane Smith',    age: 25, isMarried: false },
+    { name: 'Alice Johnson', age: 28, isMarried: false },
+  ]);
+  console.log('Seeded initial users');
 }
 
-// Initialise the Apollo Server with our schema and resolvers
-const server = new ApolloServer({typeDefs, resolvers});
+// ---------------------------------------------------------------------------
+// APOLLO SERVER
+// ---------------------------------------------------------------------------
+const server = new ApolloServer({ typeDefs, resolvers });
 
-// startStandaloneServer is a convenience wrapper that starts an HTTP server.
-// It listens on port 4000 and exposes the GraphQL endpoint at that URL.
 const { url } = await startStandaloneServer(server, {
-    listen: { port: 4000 },
-})
+  listen: { port: 4000 },
+});
 
 console.log(`Server running at: ${url}`);
-
